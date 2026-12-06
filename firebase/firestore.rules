@@ -1,0 +1,64 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    // OWNER: this verified email always has full Super Admin power. Replace with your lowercase email.
+    function owner() { return signedIn() && request.auth.token.email_verified == true && request.auth.token.email == 'OWNER_EMAIL_HERE'; }
+    function docAdmin() { return signedIn() && exists(/databases/$(db)/documents/admins/$(request.auth.uid)) && get(/databases/$(db)/documents/admins/$(request.auth.uid)).data.active == true; }
+    function adm() { return owner() || docAdmin(); }
+    function role() { return get(/databases/$(db)/documents/admins/$(request.auth.uid)).data.role; }
+    function has(rs) { return owner() || (docAdmin() && role() in rs); }
+    function memberAdmin() { return has(['super_admin','president','membership_director','verification_officer']); }
+    function contentAdmin() { return has(['super_admin','communications_director','content_admin','academic_director','general_secretary']); }
+
+    match /admins/{uid} { allow read: if signedIn() && (request.auth.uid == uid || has(['super_admin'])); allow write: if has(['super_admin']); }
+
+    match /{col}/{id} {
+      allow read: if col in ['articles','events','initiatives','resources','opportunities','team','departments','policies'] && resource.data.status == 'published';
+      allow read, write: if col in ['articles','events','initiatives','resources','opportunities','team','departments','policies'] && contentAdmin();
+    }
+
+    match /public_members/{uid} {
+      allow read: if true;
+      allow write: if memberAdmin();
+      // a member may publish or remove only their own listing, only if consent was recorded at approval
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && get(/databases/$(db)/documents/verified_members/$(uid)).data.publicConsent == true
+        && get(/databases/$(db)/documents/verified_members/$(uid)).data.status == 'active'
+        && request.resource.data.membershipId == get(/databases/$(db)/documents/verified_members/$(uid)).data.membershipId
+        && request.resource.data.keys().hasOnly(['name','nameLower','membershipId','category','exam','year','institution','district','province','bio']);
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /membership_applications/{id} {
+      allow create: if signedIn() && request.resource.data.applicantUid == request.auth.uid && request.resource.data.status == 'Submitted' && request.resource.data.consent == true;
+      allow read: if signedIn() && (resource.data.applicantUid == request.auth.uid || memberAdmin());
+      allow update: if memberAdmin();
+      allow delete: if has(['super_admin']);
+      // evidence files kept as small base64 documents (no paid Storage needed); only staff can read them
+      match /evidence/{eid} {
+        allow create: if signedIn() && get(/databases/$(db)/documents/membership_applications/$(id)).data.applicantUid == request.auth.uid
+          && request.resource.data.uid == request.auth.uid && request.resource.data.type in ['application/pdf','image/jpeg','image/png'] && request.resource.data.data.size() < 950000;
+        allow read, delete: if memberAdmin();
+      }
+    }
+
+    match /verified_members/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || memberAdmin());
+      allow create: if memberAdmin();
+      allow delete: if has(['super_admin']);
+      // members may change only bio and listed
+      allow update: if memberAdmin() || (signedIn() && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bio','listed']));
+    }
+
+    match /submissions/{id} {
+      allow create: if request.resource.data.status == 'New' && request.resource.data.message.size() < 2001 && request.resource.data.keys().hasOnly(['name','email','type','message','status','createdAt']);
+      allow read, update: if has(['super_admin','general_secretary','communications_director','membership_director']);
+      allow delete: if has(['super_admin']);
+    }
+
+    match /settings/{id} { allow read: if id != 'counters'; allow write: if id != 'counters' && has(['super_admin']); }
+    match /settings/counters { allow read: if memberAdmin(); allow write: if memberAdmin(); }
+    match /activity_logs/{id} { allow create: if adm() && request.resource.data.by == request.auth.uid; allow read: if has(['super_admin','president']); }
+  }
+}

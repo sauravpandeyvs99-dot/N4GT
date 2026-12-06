@@ -1,0 +1,13 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function adm() { return request.auth != null && firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid)) && firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.active == true; }
+    function reviewer() { return adm() && firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.role in ['super_admin','president','membership_director','verification_officer']; }
+    // Private academic evidence: owner uploads (not overwrite), reviewers read. Never public.
+    match /evidence/{uid}/{file} {
+      allow create: if request.auth != null && request.auth.uid == uid && request.resource.size < 5 * 1024 * 1024 && request.resource.contentType.matches('application/pdf|image/jpeg|image/png');
+      allow read: if reviewer();
+    }
+    match /public/{path=**} { allow read: if true; allow write: if adm() && request.resource.size < 5 * 1024 * 1024; }
+  }
+}
