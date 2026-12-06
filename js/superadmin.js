@@ -23,14 +23,67 @@ $("#al").onclick = async e => { const b = e.target.closest("button"); if (!b) re
 // ---- members ----
 let mem = [];
 async function members() { const s = await F.getDocs(F.query(F.collection(db, "verified_members"), F.limit(300))); mem = s.docs.map(d => ({ id: d.id, ...d.data() })); draw(); }
+const canPublish = m => m.status === "active" && m.publicConsent === true && (!m.minor || m.guardianConsent === true);
 const draw = () => { const q = ($("#mq").value || "").toLowerCase();
-  $("#ml").innerHTML = mem.filter(m => [m.name, m.email, m.membershipId].join(" ").toLowerCase().includes(q)).map(m => `<article class="card" data-id="${esc(m.id)}"><h3>${esc(m.name)} <span class="tag">${esc(m.status)}</span></h3><p class="meta">${esc(m.membershipId)} · ${esc(m.email)} · Category ${esc(m.category)}</p><p>${esc(m.institution)}, ${esc(m.district)}, ${esc(m.province)} ${m.listed ? '<span class="tag">in directory</span>' : ""}</p><div class="row"><button class="btn sm ghost" data-a="edit">Edit</button><button class="btn sm ghost" data-a="tog">${m.status === "active" ? "Suspend" : "Reactivate"}</button><button class="btn sm ghost" data-a="dir">Remove from directory</button><button class="btn sm ghost" data-a="reset">Send password reset</button><button class="btn sm ghost" data-a="del">Delete</button></div></article>`).join("") || '<p class="empty">No members.</p>'; };
+  $("#ml").innerHTML = mem.filter(m => [m.name, m.email, m.membershipId].join(" ").toLowerCase().includes(q)).map(m => {
+    const eligible = canPublish(m);
+    const consent = m.publicConsent === true ? (m.minor ? (m.guardianConsent === true ? "Public + guardian consent recorded" : "Guardian consent missing") : "Public consent recorded") : "Public consent not granted";
+    const visibility = m.listed ? '<span class="tag">publicly listed</span>' : '<span class="tag">not listed</span>';
+    const visibilityDisabled = !m.listed && !eligible ? "disabled" : "";
+    return `<article class="card" data-id="${esc(m.id)}"><h3>${esc(m.name)} <span class="tag">${esc(m.status)}</span> ${visibility}</h3>
+      <p class="meta">${esc(m.membershipId)} · ${esc(m.email)} · Category ${esc(m.category)}</p>
+      <p>${esc(m.institution)}, ${esc(m.district)}, ${esc(m.province)}</p>
+      <p class="meta">Consent: ${esc(consent)}</p>
+      <div class="row"><button class="btn sm" data-a="vis" ${visibilityDisabled}>${m.listed ? "Disable public visibility" : "Enable public visibility"}</button>
+      <button class="btn sm ghost" data-a="edit">Edit</button><button class="btn sm ghost" data-a="tog">${m.status === "active" ? "Suspend" : "Reactivate"}</button>
+      <button class="btn sm ghost" data-a="reset">Send password reset</button><button class="btn sm ghost" data-a="del">Delete</button></div></article>`;
+  }).join("") || '<p class="empty">No members.</p>'; };
 $("#mq").oninput = draw;
 $("#ml").onclick = async e => { const b = e.target.closest("button"); if (!b) return; const id = b.closest("[data-id]").dataset.id, m = mem.find(x => x.id === id), ref = F.doc(db, "verified_members", id), pub = F.doc(db, "public_members", id), a = b.dataset.a;
   try {
+    if (a === "vis") {
+      if (m.listed) {
+        if (!confirm("Disable this member's public visibility and remove their public directory profile?")) return;
+        await F.runTransaction(db, async t => {
+          const fresh = await t.get(ref);
+          if (!fresh.exists()) throw new Error("Member record no longer exists.");
+          t.update(ref, { listed: false, visibilityUpdatedAt: F.serverTimestamp(), visibilityUpdatedBy: u.uid });
+          t.delete(pub);
+        });
+        await log("member:public_visibility_disabled", id);
+        msg("Public visibility disabled and directory profile removed.", true);
+      } else {
+        if (!canPublish(m)) return msg("Cannot enable visibility: the member must be active and have the required public-directory consent recorded.");
+        if (!confirm("Enable public visibility? This will publish the member's name, membership ID, category, exam, year, institution, district, province and bio in the public directory.")) return;
+        await F.runTransaction(db, async t => {
+          const fresh = await t.get(ref);
+          if (!fresh.exists()) throw new Error("Member record no longer exists.");
+          const current = fresh.data();
+          if (current.status !== "active" || current.publicConsent !== true || (current.minor && current.guardianConsent !== true)) {
+            throw new Error("Required consent is missing or the member is not active.");
+          }
+          t.update(ref, { listed: true, visibilityUpdatedAt: F.serverTimestamp(), visibilityUpdatedBy: u.uid });
+          t.set(pub, {
+            name: current.name || "",
+            nameLower: String(current.name || "").toLowerCase(),
+            membershipId: current.membershipId || "",
+            category: current.category || "",
+            exam: current.exam || "",
+            year: current.year || "",
+            institution: current.institution || "",
+            district: current.district || "",
+            province: current.province || "",
+            bio: String(current.bio || "").slice(0, 500)
+          });
+        });
+        await log("member:public_visibility_enabled", id);
+        msg("Public visibility enabled. The member is now listed in the directory.", true);
+      }
+      await members();
+      return;
+    }
     if (a === "edit") { const p = {}; for (const k of ["name", "institution", "district", "province", "category"]) { const v = prompt("Edit " + k + " (Cancel to keep)", m[k] || ""); if (v !== null && v !== m[k]) p[k] = v; } if (!Object.keys(p).length) return; await F.updateDoc(ref, p); if (m.listed) { const q = { ...p }; if (p.name) q.nameLower = p.name.toLowerCase(); await F.updateDoc(pub, q).catch(() => {}); } }
     if (a === "tog") { const st = m.status === "active" ? "suspended" : "active"; await F.updateDoc(ref, { status: st, ...(st === "suspended" ? { listed: false } : {}) }); if (st === "suspended") await F.deleteDoc(pub).catch(() => {}); }
-    if (a === "dir") { await F.updateDoc(ref, { listed: false }); await F.deleteDoc(pub).catch(() => {}); }
     if (a === "reset") { await A.sendPasswordResetEmail(auth, m.email); msg("Password reset email sent to " + m.email, true); await log("member:reset", id); return; }
     if (a === "del") { if (!confirm("Delete this member's records? This cannot be undone. Their login must be deleted separately in Firebase Authentication.")) return; await F.deleteDoc(pub).catch(() => {}); await F.deleteDoc(ref); }
     await log("member:" + a, id); msg("Done.", true); members(); } catch (x) { fail(x); } };
