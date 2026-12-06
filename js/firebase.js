@@ -2,7 +2,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import * as A from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import * as F from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import * as S from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
-import { firebaseConfig, ownerEmail } from "./config/firebase-config.js";
+import * as CFG from "./config/firebase-config.js";
+const firebaseConfig = CFG.firebaseConfig, ownerEmail = CFG.ownerEmail || "";
+export { ownerEmail };
 export const configured = !firebaseConfig.apiKey.startsWith("YOUR_");
 const app = configured ? initializeApp(firebaseConfig) : null;
 export const auth = app && A.getAuth(app), db = app && F.getFirestore(app), storage = app && S.getStorage(app);
