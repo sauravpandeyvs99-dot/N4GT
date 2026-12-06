@@ -10,6 +10,14 @@ async function load(reset) {
     const h = s.docs.map(x => { const m = x.data(); return `<article class="card"><h3>${esc(m.name)}</h3><p class="meta">${esc(m.membershipId)}</p><p><span class="tag">${esc(m.category)}</span> <span class="tag">${esc(m.province)}</span></p><p>${esc(m.exam)} ${esc(m.year)}<br>${esc(m.institution)}, ${esc(m.district)}</p><p>${esc(m.bio)}</p></article>`; }).join("");
     if (first) box.innerHTML = h || '<p class="empty">No matching members.</p>'; else box.insertAdjacentHTML("beforeend", h);
     first = false; last = s.docs[s.docs.length - 1]; more.hidden = s.size < 12;
-  } catch (e) { console.error(e); box.innerHTML = '<p class="empty">Could not load. A Firestore index may be needed (see console link).</p>'; }
+  } catch (e) {
+  console.error("DIRECTORY FIRESTORE ERROR:", e);
+
+  box.innerHTML = `
+    <p class="empty">
+      Error: ${esc(e.code || "unknown")}<br>
+      ${esc(e.message || "Unknown Firestore error")}
+    </p>
+  `;
 }
 form.addEventListener("submit", e => { e.preventDefault(); load(true); }); more.addEventListener("click", () => load(false)); load(true);
