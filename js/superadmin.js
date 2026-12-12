@@ -5,7 +5,7 @@ const $ = s => document.querySelector(s), msg = (t, ok) => { const m = $("#msg")
 const log = (a, t) => F.addDoc(F.collection(db, "activity_logs"), { action: a, target: t, by: u.uid, role: "super_admin", at: F.serverTimestamp() }).catch(() => {});
 const ROLES = ["super_admin", "president", "general_secretary", "membership_director", "verification_officer", "academic_director", "communications_director", "content_admin"];
 $("#rs").innerHTML = ROLES.map(x => `<option>${x}</option>`).join("");
-const load = { admins, members, apps: apps };
+const load = { admins, members, apps: apps, directory };
 document.querySelectorAll("[data-tab]").forEach(a => a.onclick = e => { e.preventDefault(); document.querySelectorAll("[data-pane]").forEach(p => p.hidden = p.dataset.pane !== a.dataset.tab); load[a.dataset.tab]?.(); });
 const fail = x => msg("Not allowed or failed: " + (x.code || x.message));
 // ---- administrators ----
@@ -20,6 +20,25 @@ $("#al").onclick = async e => { const b = e.target.closest("button"); if (!b) re
     if (a === "tog") await F.updateDoc(ref, { active: !cur.active });
     if (a === "del") { if (!confirm("Remove this administrator?")) return; await F.deleteDoc(ref); }
     await log("admin:" + a, id); msg("Done.", true); admins(); } catch (x) { fail(x); } };
+// Removes EVERY public profile of a member (by document ID and by membership ID, so stray copies go too).
+async function purge(m, id, patch) {
+  const b = F.writeBatch(db), seen = new Set([id]); b.delete(F.doc(db, "public_members", id));
+  if (m.membershipId) (await F.getDocs(F.query(F.collection(db, "public_members"), F.where("membershipId", "==", m.membershipId)))).docs.forEach(d => { if (!seen.has(d.id)) { seen.add(d.id); b.delete(d.ref); } });
+  if (patch) b.update(F.doc(db, "verified_members", id), patch);
+  await b.commit();
+}
+// ---- public directory (exactly what visitors see) ----
+let stale = [];
+async function directory() {
+  const [pub, ver] = await Promise.all([F.getDocs(F.collection(db, "public_members")), F.getDocs(F.query(F.collection(db, "verified_members"), F.limit(500)))]);
+  const vm = new Map(ver.docs.map(d => [d.id, d.data()])); stale = [];
+  $("#dl").innerHTML = pub.docs.map(d => { const x = d.data(), v = vm.get(d.id), ok = !!v && v.status === "active" && v.listed === true; if (!ok) stale.push(d.id);
+    return `<article class="card" data-id="${esc(d.id)}"><h3>${esc(x.name || "(no name)")} <span class="tag">${ok ? "valid" : "stale"}</span></h3><p class="meta">Directory entry ID: ${esc(d.id)} · ${esc(x.membershipId || "no membership ID")}</p><p class="meta">${ok ? "Matches an active member who chose to be listed." : v ? "The member record says: not listed or not active." : "No member record has this ID (a stray entry)."}</p><div class="row"><button class="btn sm ghost">Remove from directory</button></div></article>`; }).join("") || '<p class="empty">The public directory is empty.</p>';
+}
+$("#dl").onclick = async e => { const b = e.target.closest("button"); if (!b) return; const id = b.closest("[data-id]").dataset.id; if (!confirm("Remove this entry from the public directory?")) return;
+  try { await F.deleteDoc(F.doc(db, "public_members", id)); await F.updateDoc(F.doc(db, "verified_members", id), { listed: false }).catch(() => {}); await log("directory:remove", id); msg("Removed from the directory.", true); directory(); } catch (x) { fail(x); } };
+$("#clean").onclick = async () => { if (!stale.length) return msg("No stale entries.", true); if (!confirm("Remove " + stale.length + " stale entries from the public directory?")) return;
+  try { for (const id of stale) await F.deleteDoc(F.doc(db, "public_members", id)); await log("directory:clean", stale.length + " entries"); msg("Stale entries removed.", true); directory(); } catch (x) { fail(x); } };
 // ---- members ----
 let mem = [];
 async function members() { const s = await F.getDocs(F.query(F.collection(db, "verified_members"), F.limit(300))); mem = s.docs.map(d => ({ id: d.id, ...d.data() })); draw(); }
@@ -44,12 +63,7 @@ $("#ml").onclick = async e => { const b = e.target.closest("button"); if (!b) re
     if (a === "vis") {
       if (m.listed) {
         if (!confirm("Disable this member's public visibility and remove their public directory profile?")) return;
-        await F.runTransaction(db, async t => {
-          const fresh = await t.get(ref);
-          if (!fresh.exists()) throw new Error("Member record no longer exists.");
-          t.update(ref, { listed: false, visibilityUpdatedAt: F.serverTimestamp(), visibilityUpdatedBy: u.uid });
-          t.delete(pub);
-        });
+        await purge(m, id, { listed: false, visibilityUpdatedAt: F.serverTimestamp(), visibilityUpdatedBy: u.uid });
         await log("member:public_visibility_disabled", id);
         msg("Public visibility disabled and directory profile removed.", true);
       } else {
@@ -83,9 +97,9 @@ $("#ml").onclick = async e => { const b = e.target.closest("button"); if (!b) re
       return;
     }
     if (a === "edit") { const p = {}; for (const k of ["name", "institution", "district", "province", "category"]) { const v = prompt("Edit " + k + " (Cancel to keep)", m[k] || ""); if (v !== null && v !== m[k]) p[k] = v; } if (!Object.keys(p).length) return; await F.updateDoc(ref, p); if (m.listed) { const q = { ...p }; if (p.name) q.nameLower = p.name.toLowerCase(); await F.updateDoc(pub, q).catch(() => {}); } }
-    if (a === "tog") { const st = m.status === "active" ? "suspended" : "active"; await F.updateDoc(ref, { status: st, ...(st === "suspended" ? { listed: false } : {}) }); if (st === "suspended") await F.deleteDoc(pub).catch(() => {}); }
+    if (a === "tog") { const st = m.status === "active" ? "suspended" : "active"; await F.updateDoc(ref, { status: st, ...(st === "suspended" ? { listed: false } : {}) }); if (st === "suspended") await purge(m, id); }
     if (a === "reset") { await A.sendPasswordResetEmail(auth, m.email); msg("Password reset email sent to " + m.email, true); await log("member:reset", id); return; }
-    if (a === "del") { if (!confirm("Delete this member's records? This cannot be undone. Their login must be deleted separately in Firebase Authentication.")) return; await F.deleteDoc(pub).catch(() => {}); await F.deleteDoc(ref); }
+    if (a === "del") { if (!confirm("Delete this member's records? This cannot be undone. Their login must be deleted separately in Firebase Authentication.")) return; await purge(m, id); await F.deleteDoc(ref); }
     await log("member:" + a, id); msg("Done.", true); members(); } catch (x) { fail(x); } };
 // ---- all applications ----
 async function apps() { const s = await F.getDocs(F.query(F.collection(db, "membership_applications"), F.orderBy("createdAt", "desc"), F.limit(100)));
