@@ -1,11 +1,12 @@
 import { auth, db, A, F, esc } from "./firebase.js";
 import { guard } from "./admin.js";
+import { csv } from "./csv.js";
 const { u } = await guard(["super_admin"]);
 const $ = s => document.querySelector(s), msg = (t, ok) => { const m = $("#msg"); m.textContent = t; m.className = ok ? "ok" : "err"; };
 const log = (a, t) => F.addDoc(F.collection(db, "activity_logs"), { action: a, target: t, by: u.uid, role: "super_admin", at: F.serverTimestamp() }).catch(() => {});
 const ROLES = ["super_admin", "president", "general_secretary", "membership_director", "verification_officer", "academic_director", "communications_director", "content_admin"];
 $("#rs").innerHTML = ROLES.map(x => `<option>${x}</option>`).join("");
-const load = { admins, members, apps: apps, directory };
+const load = { admins, members, apps: apps, directory, summit };
 document.querySelectorAll("[data-tab]").forEach(a => a.onclick = e => { e.preventDefault(); document.querySelectorAll("[data-pane]").forEach(p => p.hidden = p.dataset.pane !== a.dataset.tab); load[a.dataset.tab]?.(); });
 const fail = x => msg("Not allowed or failed: " + (x.code || x.message));
 // ---- administrators ----
@@ -97,9 +98,9 @@ $("#ml").onclick = async e => { const b = e.target.closest("button"); if (!b) re
       return;
     }
     if (a === "edit") { const p = {}; for (const k of ["name", "institution", "district", "province", "category"]) { const v = prompt("Edit " + k + " (Cancel to keep)", m[k] || ""); if (v !== null && v !== m[k]) p[k] = v; } if (!Object.keys(p).length) return; await F.updateDoc(ref, p); if (m.listed) { const q = { ...p }; if (p.name) q.nameLower = p.name.toLowerCase(); await F.updateDoc(pub, q).catch(() => {}); } }
-    if (a === "tog") { const st = m.status === "active" ? "suspended" : "active"; await F.updateDoc(ref, { status: st, ...(st === "suspended" ? { listed: false } : {}) }); if (st === "suspended") await purge(m, id); }
+    if (a === "tog") { const st = m.status === "active" ? "suspended" : "active"; await F.updateDoc(ref, { status: st, ...(st === "suspended" ? { listed: false } : {}) }); if (st === "suspended") await purge(m, id); if (m.membershipId) await F.setDoc(F.doc(db, "verify_ids", m.membershipId), { status: st }, { merge: true }).catch(() => {}); }
     if (a === "reset") { await A.sendPasswordResetEmail(auth, m.email); msg("Password reset email sent to " + m.email, true); await log("member:reset", id); return; }
-    if (a === "del") { if (!confirm("Delete this member's records? This cannot be undone. Their login must be deleted separately in Firebase Authentication.")) return; await purge(m, id); await F.deleteDoc(ref); }
+    if (a === "del") { if (!confirm("Delete this member's records? This cannot be undone. Their login must be deleted separately in Firebase Authentication.")) return; await purge(m, id); if (m.membershipId) await F.deleteDoc(F.doc(db, "verify_ids", m.membershipId)).catch(() => {}); await F.deleteDoc(ref); }
     await log("member:" + a, id); msg("Done.", true); members(); } catch (x) { fail(x); } };
 // ---- all applications ----
 async function apps() { const s = await F.getDocs(F.query(F.collection(db, "membership_applications"), F.orderBy("createdAt", "desc"), F.limit(100)));
@@ -111,3 +112,13 @@ $("#ex").onclick = async () => { msg("Preparing backup…", true); const out = {
   for (const c of ["admins", "verified_members", "public_members", "membership_applications", "submissions", "articles", "events", "initiatives", "resources", "opportunities", "team", "activity_logs"]) { try { out[c] = (await F.getDocs(F.collection(db, c))).docs.map(d => ({ id: d.id, ...d.data() })); } catch (x) { out[c] = "not readable: " + (x.code || ""); } }
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: "application/json" })); a.download = "n4gt-backup-" + new Date().toISOString().slice(0, 10) + ".json"; a.click(); msg("Backup downloaded. Keep it somewhere safe.", true); };
 admins();
+
+// ---- CSV exports, verification records, summit settings ----
+const ini = n => String(n || "").split(/\s+/).filter(Boolean).map(w => w[0].toUpperCase() + ".").join(" ");
+$("#csvm").onclick = async () => { try { const s = await F.getDocs(F.collection(db, "verified_members")); csv("members.csv", s.docs.map(d => d.data()), ["membershipId", "name", "email", "category", "exam", "year", "institution", "district", "province", "status", "listed"]); } catch (x) { fail(x); } };
+$("#csva").onclick = async () => { try { const s = await F.getDocs(F.collection(db, "membership_applications")); csv("applications.csv", s.docs.map(d => d.data()), ["applicationId", "name", "email", "category", "exam", "year", "institution", "province", "district", "status", "createdAt"]); } catch (x) { fail(x); } };
+$("#sync").onclick = async () => { try { const s = await F.getDocs(F.collection(db, "verified_members")); let n = 0; for (const d of s.docs) { const m = d.data(); if (!m.membershipId) continue; await F.setDoc(F.doc(db, "verify_ids", m.membershipId), { status: m.status === "active" ? "active" : "suspended", category: m.category, since: m.approvedAt?.toDate ? m.approvedAt.toDate().getFullYear() : new Date().getFullYear(), initials: ini(m.name) }); n++; } await log("verify:sync", n + " records"); msg("Verification records updated for " + n + " members.", true); } catch (x) { fail(x); } };
+async function summit() { const d = await F.getDoc(F.doc(db, "settings", "summit")), x = d.exists() ? d.data() : {}, f = $("#sf");
+  f.venue.value = x.venue || ""; f.note.value = x.note || ""; f.date.value = x.date ? new Date(new Date(x.date).getTime() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : ""; }
+$("#sf").onsubmit = async e => { e.preventDefault(); const f = e.target;
+  try { await F.setDoc(F.doc(db, "settings", "summit"), { date: f.date.value ? new Date(f.date.value).toISOString() : "", venue: f.venue.value.trim(), note: f.note.value.trim() }); await log("summit:update", "settings/summit"); msg("Summit details saved.", true); } catch (x) { fail(x); } };

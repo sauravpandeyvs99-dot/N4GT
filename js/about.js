@@ -22,7 +22,7 @@
     var o = d.createElement("canvas"); o.width = W; o.height = H; var c = o.getContext("2d"), fs = H * .9; c.font = "600 " + fs + "px Fraunces,Georgia,serif";
     var w = c.measureText(TXT).width; if (w > W * .96) { fs *= W * .96 / w; c.font = "600 " + fs + "px Fraunces,Georgia,serif"; }
     c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = "#fff"; c.fillText(TXT, W / 2, H / 2 + fs * .04);
-    var px = c.getImageData(0, 0, W, H).data, gap = 4, old = P; P = [];
+    var px = c.getImageData(0, 0, W, H).data, gap = document.documentElement.classList.contains("low") ? 7 : 4, old = P; P = [];
     for (var y = 0; y < H; y += gap) for (var x = 0; x < W; x += gap) if (px[(y * W + x) * 4 + 3] > 140) { var q = old[P.length], n = Math.random();
       P.push({ x: q ? q.x : Math.random() * W, y: q ? q.y : Math.random() * H, tx: x, ty: y, vx: 0, vy: 0, c: n < .72 ? 0 : n < .9 ? 1 : 2 }); }
     wrap.classList.add("on"); if (rm) { P.forEach(function (p) { p.x = p.tx; p.y = p.ty; }); draw(); } else if (!run) { run = true; requestAnimationFrame(frame); } }
